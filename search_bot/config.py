@@ -2,10 +2,11 @@ import logging
 import time as system_time
 from datetime import UTC, datetime, time
 from pathlib import Path
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 from cryptography.fernet import Fernet
-from pydantic import HttpUrl, PositiveFloat, PositiveInt, SecretStr, field_validator, model_validator
+from pydantic import Field, HttpUrl, PositiveFloat, PositiveInt, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -34,6 +35,17 @@ class Settings(BaseSettings):
     public_source_timeout: PositiveFloat
     tech_news_feed_urls: list[HttpUrl]
     greenhouse_job_boards: dict[str, HttpUrl]
+    lever_job_boards: dict[str, HttpUrl] = {}
+    ashby_job_boards: dict[str, HttpUrl] = {}
+    search_provider: Literal["none", "brave"] = "none"
+    min_job_match_score: float = Field(default=0.5, ge=0, le=1)
+    search_api_key: SecretStr = SecretStr("")
+    ai_news_keywords: list[str] = [
+        "ai", "artificial intelligence", "machine learning", "deep learning",
+        "language model", "llm", "llms", "generative ai", "neural network",
+        "openai", "chatgpt", "claude", "gemini", "deepmind", "diffusion model",
+    ]
+    ai_news_exclude_keywords: list[str] = []
     smtp_host: str = ""
     smtp_port: PositiveInt
     smtp_username: str = ""
@@ -58,7 +70,10 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def validate_settings(self):
         self.zone
-        public_urls = [*self.tech_news_feed_urls, *self.greenhouse_job_boards.values()]
+        public_urls = [
+            *self.tech_news_feed_urls, *self.greenhouse_job_boards.values(),
+            *self.lever_job_boards.values(), *self.ashby_job_boards.values(),
+        ]
         if any(url.scheme != "https" or url.username or url.password for url in public_urls):
             raise ValueError("Public sources must use HTTPS without credentials.")
         times = (self.digest_search_at, self.digest_delivery_at)

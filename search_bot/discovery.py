@@ -110,9 +110,10 @@ class WebDiscovery:
     def news(self, start, end):
         hits = news_sources(self.settings, start, end)
         ranked = self.rank(
-            "Rank up to 12 notable newly announced technologies, model and framework releases, "
-            "tools, and research breakthroughs. Omit old announcements. Consolidate coverage "
-            "of the same event and prefer primary sources.",
+            "Rank up to 12 recent AI innovations only: new models, research papers, frameworks, "
+            "tools, major product launches, and policy or industry developments directly about AI. "
+            "Exclude general technology, gadget, gaming, and consumer-electronics coverage, even "
+            "with incidental AI mentions. Consolidate the same event and prefer primary sources.",
             hits, NewsResults,
         )
         return [
@@ -126,13 +127,16 @@ class WebDiscovery:
         ranked = self.rank(
             f"Rank up to 15 individual job openings for role {role!r}, experience {years} years, "
             f"location/work preference {location!r}, and relevant skills {skills!r}. "
-            "Include only plausible matches. Include a match rationale and note requirements or "
-            "limitations supported by the source. Use 'unknown' if work mode is unclear.",
+            "Include only verified individual openings that match the requested role, location and "
+            "work mode. For remote openings, require evidence that the candidate can work from "
+            "the requested location. Exclude job search pages and unsupported work modes. "
+            "Include a match rationale and source-supported requirements or limitations.",
             hits, JobResults,
         )
+        eligible = [(item, hit) for item, hit in ranked if item.match_score >= self.settings.min_job_match_score]
         return [
             Opening(**item.model_dump(exclude={"source_id"}),
                     title=hit.title, company=hit.company, location=hit.location, apply_url=hit.url)
-            for item, hit in ranked[:15]
+            for item, hit in eligible[:15]
         ]
 

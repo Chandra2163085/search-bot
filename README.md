@@ -1,4 +1,4 @@
-﻿# Search Bot
+# Search Bot
 
 Search Bot is a single-operator Python application. It emails a daily technology digest and ranked job leads, and prepares supported application forms for human review. It uses SQLite for local operation and supports PostgreSQL with LangGraph's PostgreSQL checkpointer.
 
@@ -13,7 +13,7 @@ uv run python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_
 
 Put the generated key in `FERNET_KEY` and back it up securely. The key protects resume documents, parsed profiles, saved application values, review events, and checkpoints. Store the data directory on a private volume outside any shared or synced folder, make backups of the databases and key together, and restrict access to the terminal and data directory. Application review output contains personal data.
 
-Set `GEMINI_API_KEY` from Google AI Studio in `.env`. Gemini 3.5 Flash-Lite ranks and summarizes results using text generation within your project's quota. Discovery reads RSS or Atom feeds in `TECH_NEWS_FEED_URLS` and public employer job listings in `GREENHOUSE_JOB_BOARDS`. These sources require no additional API key. Add feeds or Greenhouse boards to expand coverage. [Google AI Studio API keys](https://aistudio.google.com/api-keys) ? [Gemini pricing](https://ai.google.dev/gemini-api/docs/pricing) ? [Greenhouse Job Board API](https://docs.greenhouse.io/job-board.html)
+Set `GEMINI_API_KEY` from Google AI Studio in `.env`. Gemini 3.5 Flash-Lite ranks and summarizes results using text generation within your project's quota. Discovery reads RSS or Atom feeds and public Greenhouse, Lever, and Ashby boards. Set `SEARCH_PROVIDER=brave` and `SEARCH_API_KEY` to include web search results. The feeds and boards work without a search API key. Customize AI digest topics with `AI_NEWS_KEYWORDS` and set `AI_NEWS_EXCLUDE_KEYWORDS` to a JSON list of phrases to exclude, such as `["Claude Monet","Gemini exchange"]`. The standalone acronym AI matches uppercase text. [Google AI Studio API keys](https://aistudio.google.com/api-keys) ? [Gemini pricing](https://ai.google.dev/gemini-api/docs/pricing) ? [Greenhouse Job Board API](https://docs.greenhouse.io/job-board.html)
 
 Configure SMTP in the same file. Both the daily digest and job summaries use the same SMTP settings. Each digest goes to the email address registered with `add-user`. Choose approved application hostnames in `APPLICATION_ALLOWED_HOSTS` as a JSON array. Include any ATS redirect destinations you have checked. Test your SMTP credentials before scheduling.
 
@@ -37,7 +37,7 @@ In GitHub, require a pull request and the **Promotion path** and **Test suite** 
 
 ## Daily digest on GitHub Actions
 
-The **Daily digest** workflow searches and sends at 9:00 AM India time. In the repository, open **Actions → Daily digest → Run workflow** to run it on demand. An email already accepted by SMTP for the same India calendar day is skipped. GitHub may delay scheduled runs.
+The **Daily digest** workflow searches for AI innovations at 08:00 and sends the digest at 09:00 Asia/Kolkata. In **Actions ? Daily digest ? Run workflow**, choose **search** or **deliver** to run either job on demand. GitHub may delay scheduled runs. If the search is still running at delivery, the bot sends the availability message. A late search stores its results without sending a second email.
 
 Set Production as the GitHub default branch. The daily digest runs only from Production. Add these repository secrets under **Settings → Secrets and variables → Actions**:
 
@@ -45,7 +45,7 @@ Set Production as the GitHub default branch. The daily digest runs only from Pro
 - `DIGEST_RECIPIENT` is the email address that receives the digest.
 - `DIGEST_CONFIG` is multiline dotenv configuration. Start with `.env.example`, fill in the SMTP settings and discovery configuration, and adjust the feeds if needed. The workflow sets the database URL, data directory, and timezone separately. The digest does not need the local résumé files, checkpoints, or encryption key.
 
-Run the workflow manually to verify SMTP delivery before disabling any local digest tasks. The GitHub run log records whether SMTP accepted the message. The Streamlit dashboard requires a web host if you want to access it by URL.
+Run **search** and then **deliver** manually to verify SMTP delivery before disabling any local digest tasks. The GitHub run log records whether SMTP accepted the message. The Streamlit dashboard requires a web host if you want to access it by URL.
 
 ## Job search in Streamlit
 
@@ -75,7 +75,7 @@ For separate invocations, use `application-status THREAD_ID`, then `application-
 
 ## Delivery and recovery
 
-- Digest items use publication times from the configured feeds and skip entries without a timezone-aware timestamp. Jobs use published links from the configured employer boards. Search coverage is limited to those sources.
+- RSS and Atom entries require a timezone-aware publication time. Brave publication timestamps without an offset are interpreted as UTC. If a Brave publication timestamp is unavailable or unparseable, the digest can use Brave's timezone-aware fetch timestamp within the digest window. Jobs use links from the employer boards and optional search provider. Job results need location evidence and a match score of at least `MIN_JOB_MATCH_SCORE`, which defaults to 0.5.
 - Digest email retries temporary SMTP rejections and connection failures before transmission. Run `digest-status --date YYYY-MM-DD` to inspect recorded status and the SMTP Message-ID. `sent` means the SMTP server accepted the message. For ambiguous sends, check your SMTP provider using the Message-ID. The scheduler skips automatic resends in that case.
 - On an existing installation, rerun `search-bot migrate` before starting the scheduler. Previous delivery records stay in the database.
 - The application workflow records a durable submission claim before clicking. An ambiguous portal response leaves an audit event and stops automated retries. Verify the application directly with the portal. The append-only event trail stores encrypted field values alongside the action and review identifiers.

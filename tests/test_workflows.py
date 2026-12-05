@@ -144,8 +144,8 @@ def test_digest_email_rank_retry_and_status(db):
         ]
 
     day = date(2026, 12, 3)
-    search_digest(db, SimpleNamespace(news=news), day)
-    search_digest(db, SimpleNamespace(news=news), day)
+    assert search_digest(db, SimpleNamespace(news=news), day)
+    assert search_digest(db, SimpleNamespace(news=news), day)
     provider = DigestMailer(temporary_failure=True)
     deliver_digest(db, provider, day)
     deliver_digest(db, provider, day)
@@ -161,6 +161,19 @@ def test_digest_email_rank_retry_and_status(db):
         assert digest.delivery_status == "sent"
         assert digest.delivery_channel == "email" and digest.sent_at is not None
         assert len(session.scalars(select(TechDigestItem)).all()) == 2
+
+
+def test_failed_search_reports_failure_and_delivery_sends_unavailable_email(db):
+    def news(*_):
+        raise RuntimeError("private search failure")
+
+    day = date(2026, 12, 3)
+    assert search_digest(db, SimpleNamespace(news=news), day) is False
+    assert digest_status(db, day)[0]["error"] == "search:RuntimeError"
+
+    provider = DigestMailer()
+    deliver_digest(db, provider, day)
+    assert [call[2] for call in provider.calls] == ["Today's tech digest was unavailable at delivery time."]
 
 
 def test_slow_search_does_not_block_delivery(db):
