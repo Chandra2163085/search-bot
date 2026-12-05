@@ -45,6 +45,7 @@ class Settings(BaseSettings):
         "language model", "llm", "llms", "generative ai", "neural network",
         "openai", "chatgpt", "claude", "gemini", "deepmind", "diffusion model",
     ]
+    ai_news_exclude_keywords: list[str] = []
     smtp_host: str = ""
     smtp_port: PositiveInt
     smtp_username: str = ""

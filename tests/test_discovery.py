@@ -1,5 +1,5 @@
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -19,6 +19,7 @@ def settings():
     return Settings(
         _env_file=env,
         gemini_api_key="test-gemini",
+        search_provider="none",
         tech_news_feed_urls=["https://example.test/feed"],
     ).model_copy(update={
         "greenhouse_job_boards": {"Employer": HttpUrl("https://example.test/jobs")},
@@ -43,6 +44,8 @@ def test_news_uses_public_feed_timestamp_and_link(settings, monkeypatch):
     <item><title>Retail gaming console</title><link>https://example.test/gaming</link>
     <pubDate>Wed, 02 Dec 2026 20:00:00 GMT</pubDate></item>
     <item><title>Undated AI release</title><link>https://example.test/undated</link></item>
+    <item><title>AI release without a timezone</title><link>https://example.test/naive</link>
+    <pubDate>Wed, 02 Dec 2026 20:00:00</pubDate></item>
     </channel></rss>"""
     ranked = {"title": "New tool", "category": "release", "summary": "A release.",
               "relevance_score": 0.8}
@@ -129,12 +132,71 @@ def test_unavailable_public_sources_report_failure(settings, monkeypatch):
 
 
 
-@pytest.mark.parametrize("provider_fails", [False, True])
-def test_search_provider_merges_with_feeds_and_falls_back(settings, monkeypatch, provider_fails):
-    settings = Settings(
+BRAVE_URL = "https://api.search.brave.com/res/v1/news/search"
+NEWS_END = datetime(2026, 12, 5, 2, 30, tzinfo=UTC)
+NEWS_START = NEWS_END - timedelta(days=1)
+
+
+@pytest.fixture
+def brave_settings(settings, monkeypatch):
+    monkeypatch.setenv("SEARCH_PROVIDER", "brave")
+    monkeypatch.setenv("SEARCH_API_KEY", "fake-search-key")
+    return Settings(
         _env_file=None, **settings.model_dump(exclude={"search_provider", "search_api_key"}),
-        search_provider="brave", search_api_key="fake-search-key",
     )
+
+
+@pytest.mark.parametrize("stamp", [
+    "2026-12-05T01:30:00",
+    "2026-12-05T01:30:00Z",
+    "2026-12-05T07:00:00+05:30",
+])
+def test_brave_news_normalizes_page_age(brave_settings, monkeypatch, stamp):
+    def get(url, **options):
+        assert url == BRAVE_URL
+        return httpx.Response(200, json={"results": [
+            {"url": "https://example.test/research", "title": "AI research", "page_age": stamp},
+        ]}, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(public_sources.httpx, "get", get)
+    hits, success = public_sources.search_sources(brave_settings, "AI", (NEWS_START, NEWS_END))
+    assert success
+    assert len(hits) == 1
+    assert hits[0].published_at == datetime(2026, 12, 5, 1, 30, tzinfo=UTC)
+    assert hits[0].published_at.utcoffset() == timedelta(0)
+
+
+@pytest.mark.parametrize(("dates", "expected", "skipped"), [
+    ({"page_age": None, "page_fetched": "2026-12-05T01:30:00Z"}, True, False),
+    ({"page_fetched": "2026-12-05T01:30:00Z"}, True, False),
+    ({"page_age": "invalid", "page_fetched": "2026-12-05T01:30:00Z"}, True, False),
+    ({"page_age": None}, False, True),
+    ({}, False, True),
+    ({"page_age": "2026-12-05", "page_fetched": "invalid"}, False, True),
+    ({"page_fetched": "2026-12-05T01:30:00"}, False, True),
+    ({"page_fetched": "2026-12-04T02:29:59Z"}, False, True),
+    ({"page_fetched": "2026-12-05T02:30:01Z"}, False, True),
+    ({"page_age": "2026-12-04T02:29:59", "page_fetched": "2026-12-05T01:30:00Z"}, False, False),
+])
+def test_brave_news_page_fetched_fallback(brave_settings, monkeypatch, caplog, dates, expected, skipped):
+    def get(url, **options):
+        assert url == BRAVE_URL
+        return httpx.Response(200, json={"results": [
+            {"url": f"https://example.test/research/{index}", "title": "Private title", **dates}
+            for index in range(2)
+        ]}, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(public_sources.httpx, "get", get)
+    hits, success = public_sources.search_sources(brave_settings, "AI", (NEWS_START, NEWS_END))
+    assert success
+    assert [hit.published_at for hit in hits] == (
+        [datetime(2026, 12, 5, 1, 30, tzinfo=UTC)] * 2 if expected else []
+    )
+    assert caplog.messages == (["event=search_provider_rows_skipped count=2"] if skipped else [])
+
+
+@pytest.mark.parametrize("failure", [None, "rate_limit", "malformed_json"])
+def test_search_provider_merges_with_feeds_and_falls_back(brave_settings, monkeypatch, failure):
     feed = """<rss><channel><item><title>New AI model</title>
     <link>https://example.test/release</link>
     <pubDate>Wed, 02 Dec 2026 20:00:00 GMT</pubDate></item></channel></rss>"""
@@ -143,20 +205,47 @@ def test_search_provider_merges_with_feeds_and_falls_back(settings, monkeypatch,
         request = httpx.Request("GET", url)
         if url.endswith("/feed"):
             return httpx.Response(200, text=feed, request=request)
+        assert url == BRAVE_URL
         assert options["headers"] == {"X-Subscription-Token": "fake-search-key"}
+        if failure == "rate_limit":
+            return httpx.Response(429, request=request)
+        if failure == "malformed_json":
+            return httpx.Response(200, text="not JSON", request=request)
         rows = [
             {"url": "https://example.test/release?utm_source=search", "title": "AI model duplicate",
              "page_age": "2026-12-02T20:00:00Z"},
             {"url": "https://example.test/research", "title": "AI research paper",
-             "page_age": "2026-12-02T21:00:00Z"},
+             "page_age": "2026-12-02T21:00:00"},
             {"url": "https://example.test/undated", "title": "AI tools", "page_age": "2026-12-02"},
+            {"url": "http://example.test/insecure", "title": "AI tools", "page_age": "2026-12-02T21:00:00"},
+            {"url": "https://example.test/unrelated", "title": "Gaming", "page_age": "2026-12-02T21:00:00"},
         ]
-        return httpx.Response(503 if provider_fails else 200, json={"results": rows}, request=request)
+        return httpx.Response(200, json={"results": rows}, request=request)
 
     monkeypatch.setattr(public_sources.httpx, "get", get)
     hits = public_sources.news_sources(
-        settings, datetime(2026, 12, 2, 2, 30, tzinfo=UTC), datetime(2026, 12, 3, 2, 30, tzinfo=UTC)
+        brave_settings, datetime(2026, 12, 2, 2, 30, tzinfo=UTC), datetime(2026, 12, 3, 2, 30, tzinfo=UTC)
     )
     assert [hit.title for hit in hits] == (
-        ["New AI model"] if provider_fails else ["AI research paper", "New AI model"]
+        ["New AI model"] if failure else ["AI research paper", "New AI model"]
     )
+
+
+def test_ai_news_acronym_and_configured_exclusions(settings, monkeypatch):
+    monkeypatch.setenv("AI_NEWS_EXCLUDE_KEYWORDS", '["Claude Monet", "Gemini exchange"]')
+    settings = Settings(_env_file=None, **settings.model_dump(exclude={"ai_news_exclude_keywords"}))
+    titles = ["New AI tools", "Retail news", "What ai stands for", "CLAUDE model release",
+              "New CLAUDE MONET exhibit", "Market news from Gemini Exchange"]
+    feed = "<rss><channel>" + "".join(
+        f"<item><title>{title}</title><link>https://example.test/{index}</link>"
+        "<pubDate>Sat, 05 Dec 2026 01:30:00 GMT</pubDate></item>"
+        for index, title in enumerate(titles)
+    ) + "</channel></rss>"
+
+    def get(url, **options):
+        assert url == "https://example.test/feed"
+        return httpx.Response(200, text=feed, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(public_sources.httpx, "get", get)
+    hits = public_sources.news_sources(settings, NEWS_START, NEWS_END)
+    assert [hit.title for hit in hits] == ["New AI tools", "CLAUDE model release"]

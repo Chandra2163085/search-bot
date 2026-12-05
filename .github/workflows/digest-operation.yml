@@ -89,7 +89,8 @@ jobs:
           day = utcnow().astimezone(settings.zone).date()
           operation = os.environ["DIGEST_OPERATION"]
           if operation == "search":
-              search_digest(db, WebDiscovery(settings), day)
+              if not search_digest(db, WebDiscovery(settings), day):
+                  raise SystemExit("Digest search failed. Review the workflow log.")
               raise SystemExit(0)
           if operation != "deliver":
               raise SystemExit("Unsupported digest operation.")

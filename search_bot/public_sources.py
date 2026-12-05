@@ -1,6 +1,6 @@
 import logging
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from functools import lru_cache
 from html import unescape
@@ -198,6 +198,19 @@ def brave_results(key, query, timeout, window):
 SEARCH_PROVIDERS = {"brave": brave_results}
 
 
+def brave_timestamp(value, *, assume_utc=False):
+    # fromisoformat also accepts date-only strings and supplies midnight.
+    if not isinstance(value, str) or len(value) <= 10:
+        return None
+    try:
+        stamp = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if stamp.tzinfo is None:
+        return stamp.replace(tzinfo=UTC) if assume_utc else None
+    return stamp
+
+
 def search_sources(settings, query, window=None):
     provider = settings.search_provider
     if provider == "none":
@@ -213,6 +226,7 @@ def search_sources(settings, query, window=None):
         return [], False
 
     hits = []
+    skipped_timestamps = 0
     for row in rows:
         if not isinstance(row, dict) or not isinstance(row.get("title"), str):
             continue
@@ -221,8 +235,17 @@ def search_sources(settings, query, window=None):
         try:
             url = HttpUrl(row.get("url"))
             if window:
+                start, end = window
+                published_at = brave_timestamp(row.get("page_age"), assume_utc=True)
+                used_fallback = published_at is None
+                if used_fallback:
+                    published_at = brave_timestamp(row.get("page_fetched"))
+                if published_at is None or not start <= published_at <= end:
+                    if used_fallback:
+                        skipped_timestamps += 1
+                    continue
                 item = NewsSourceItem(url=url, title=title, content=content,
-                                      published_at=source_timestamp(row.get("page_age")))
+                                      published_at=published_at.astimezone(UTC))
             else:
                 profile = row.get("profile")
                 company = profile.get("name") if isinstance(profile, dict) else None
@@ -233,6 +256,8 @@ def search_sources(settings, query, window=None):
         except ValidationError:
             continue
         hits.append(item)
+    if skipped_timestamps:
+        logger.warning("event=search_provider_rows_skipped count=%d", skipped_timestamps)
     return hits, True
 
 
@@ -251,14 +276,22 @@ def news_sources(settings, start, end):
     feeds = read_sources(((url, ()) for url in settings.tech_news_feed_urls),
                          settings.public_source_timeout, parse_news_feed)
     web = search_sources(settings, "AI model releases artificial intelligence research tools policy", (start, end))
-    keywords = [re.escape(term.strip()) for term in settings.ai_news_keywords if term.strip()]
+    keywords = [
+        "(?-i:AI)" if term.casefold() == "ai" else re.escape(term)
+        for keyword in settings.ai_news_keywords if (term := keyword.strip())
+    ]
     if not keywords:
         raise DiscoveryError("Configure at least one AI news keyword.")
-    ai_topic = re.compile(r"(?<!\w)(?:" + "|".join(keywords) + r")(?!\w)", re.IGNORECASE)
-    recent = [
-        item for item in merge_sources(feeds, web)
-        if start <= item.published_at <= end and ai_topic.search(f"{item.title} {item.content}")
-    ]
+    whole_term = r"(?<!\w)(?:{})(?!\w)"
+    ai_topic = re.compile(whole_term.format("|".join(keywords)), re.IGNORECASE)
+    exclusions = [re.escape(term.strip()) for term in settings.ai_news_exclude_keywords if term.strip()]
+    excluded_topic = re.compile(whole_term.format("|".join(exclusions)), re.IGNORECASE) if exclusions else None
+    recent = []
+    for item in merge_sources(feeds, web):
+        text = f"{item.title} {item.content}"
+        if (start <= item.published_at <= end and ai_topic.search(text)
+                and not (excluded_topic and excluded_topic.search(text))):
+            recent.append(item)
     return sorted(recent, key=lambda item: item.published_at, reverse=True)[:40]
 
 

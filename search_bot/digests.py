@@ -58,7 +58,7 @@ def search_digest(db, discovery, day):
             for digest in pending:
                 digest.search_started_at = utcnow()
         if not pending:
-            return
+            return True
         end = datetime.combine(day, db.settings.digest_search_at, db.settings.zone).astimezone(UTC)
         try:
             items = collect_news(discovery, end - timedelta(days=1), end)
@@ -69,7 +69,7 @@ def search_digest(db, discovery, day):
                     entry = f"search:{type(exc).__name__}"
                     current.error_log = "; ".join(filter(None, (current.error_log, entry)))
             logger.warning("event=digest_search_failed error_type=%s", type(exc).__name__)
-            return
+            return False
         with db.session.begin() as session:
             for digest in pending:
                 current = session.get(TechDigest, digest.id)
@@ -80,6 +80,7 @@ def search_digest(db, discovery, day):
                         relevance_score=item.relevance_score, dedup_hash=item.dedup_hash,
                     ))
                 current.search_completed_at = utcnow()
+        return True
 
 
 def format_digest(day, items, complete):
