@@ -1,0 +1,56 @@
+﻿name: Pull request checks
+
+on:
+  pull_request:
+    branches: [Dev, Stage, Production]
+
+permissions:
+  contents: read
+
+jobs:
+  promotion:
+    name: Promotion path
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify source branch
+        env:
+          BASE_BRANCH: ${{ github.base_ref }}
+          HEAD_BRANCH: ${{ github.head_ref }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPOSITORY: ${{ github.repository }}
+        run: |
+          if [[ "$BASE_BRANCH" == Dev ]]; then
+            if [[ "$HEAD_REPOSITORY" == "$BASE_REPOSITORY" && ( "$HEAD_BRANCH" == Stage || "$HEAD_BRANCH" == Production ) ]]; then
+              echo "::error::Open PRs to Dev from a feature or fix branch."
+              exit 1
+            fi
+            exit 0
+          fi
+
+          required_branch=Stage
+          if [[ "$BASE_BRANCH" == Stage ]]; then
+            required_branch=Dev
+          fi
+          if [[ "$HEAD_REPOSITORY" != "$BASE_REPOSITORY" || "$HEAD_BRANCH" != "$required_branch" ]]; then
+            echo "::error::Promotions to $BASE_BRANCH must come from $required_branch in this repository."
+            exit 1
+          fi
+
+  tests:
+    name: Test suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: |
+          python -m pip install uv
+          uv sync --locked
+          uv run --no-sync playwright install --with-deps chromium
+      - name: Run tests
+        run: uv run --no-sync pytest

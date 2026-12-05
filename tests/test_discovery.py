@@ -1,0 +1,114 @@
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+
+import httpx
+import pytest
+from pydantic import HttpUrl
+
+from search_bot import discovery
+from search_bot.config import Settings
+from search_bot.contracts import DiscoveryError
+from search_bot.discovery import WebDiscovery
+from search_bot.public_sources import job_sources
+
+
+@pytest.fixture
+def settings():
+    env = Path(__file__).resolve().parents[1] / ".env.example"
+    return Settings(
+        _env_file=env,
+        gemini_api_key="test-gemini",
+        tech_news_feed_urls=["https://example.test/feed"],
+    ).model_copy(update={"greenhouse_job_boards": {"Employer": HttpUrl("https://example.test/jobs")}})
+
+
+def gemini_response(*items):
+    return {"candidates": [{"finishReason": "STOP",
+                           "content": {"parts": [{"text": json.dumps({"items": items})}]}}]}
+
+
+def test_news_uses_public_feed_timestamp_and_link(settings, monkeypatch):
+    feed = """<rss version="2.0"><channel>
+    <item><title>Fresh</title><link>https://example.test/fresh</link>
+    <pubDate>Wed, 02 Dec 2026 20:00:00 GMT</pubDate></item>
+    <item><title>Old</title><link>https://example.test/old</link>
+    <pubDate>Tue, 01 Dec 2026 00:00:00 GMT</pubDate></item>
+    <item><title>Undated</title><link>https://example.test/undated</link></item>
+    </channel></rss>"""
+    ranked = {"title": "New tool", "category": "release", "summary": "A release.",
+              "relevance_score": 0.8}
+
+    def get(url, **kwargs):
+        assert "headers" not in kwargs
+        return httpx.Response(200, text=feed, request=httpx.Request("GET", url))
+
+    def post(url, *, headers, **kwargs):
+        assert url.endswith("/models/gemini-3.5-flash-lite:generateContent")
+        assert headers == {"x-goog-api-key": "test-gemini"}
+        body = kwargs["json"]
+        assert "tools" not in body
+        evidence = json.loads(body["contents"][0]["parts"][0]["text"])["sources"]
+        assert [source["url"] for source in evidence] == ["https://example.test/fresh"]
+        return httpx.Response(200, json=gemini_response(
+            {**ranked, "source_id": 99}, {**ranked, "source_id": 1}
+        ))
+
+    monkeypatch.setattr(discovery.httpx, "get", get)
+    monkeypatch.setattr(discovery.httpx, "post", post)
+    results = WebDiscovery(settings).news(
+        datetime(2026, 12, 2, 2, 30, tzinfo=UTC), datetime(2026, 12, 3, 2, 30, tzinfo=UTC)
+    )
+    assert len(results) == 1
+    assert str(results[0].source_url) == "https://example.test/fresh"
+    assert results[0].published_at == datetime(2026, 12, 2, 20, tzinfo=UTC)
+
+
+def test_ranked_jobs_keep_employer_metadata_and_do_not_send_preferences_to_boards(settings, monkeypatch):
+    result = {"title": "Backend Engineer", "absolute_url": "https://example.test/job",
+              "location": {"name": "India"}, "content": "Requires &lt;b&gt;Python&lt;/b&gt;."}
+
+    def get(url, **kwargs):
+        assert kwargs["params"] == {"content": "true"}
+        return httpx.Response(200, json={"jobs": [result, {**result, "internal_job_id": None}]},
+                              request=httpx.Request("GET", url))
+
+    def post(url, headers, **kwargs):
+        request = kwargs["json"]
+        evidence = json.loads(request["contents"][0]["parts"][0]["text"])
+        assert len(evidence["sources"]) == 1
+        assert evidence["sources"][0]["excerpt"] == "Requires Python ."
+        assert "Python" in evidence["task"]
+        return httpx.Response(200, json=gemini_response({
+            "source_id": 1, "title": "Invented title", "company": "Invented employer",
+            "work_mode": "remote", "match_score": 0.8, "match_summary": "Python is required.",
+            "notes": "Remote within India.",
+        }))
+
+    monkeypatch.setattr(discovery.httpx, "get", get)
+    monkeypatch.setattr(discovery.httpx, "post", post)
+    postings = WebDiscovery(settings).jobs("Engineer", 4, "remote India", ["Python"])
+    assert [(job.title, job.company, job.location, str(job.apply_url)) for job in postings] == [
+        ("Backend Engineer", "Employer", "India", "https://example.test/job")
+    ]
+
+
+def test_private_provider_error_body_is_not_exposed(settings, monkeypatch):
+    url = "https://example.test/job"
+    monkeypatch.setattr(discovery.httpx, "get", lambda *args, **kwargs: httpx.Response(
+        200, json={"jobs": [{"absolute_url": url, "title": "Engineer"}]},
+        request=httpx.Request("GET", "https://example.test/jobs"),
+    ))
+    monkeypatch.setattr(discovery.httpx, "post", lambda *args, **kwargs:
+                        httpx.Response(429, json={"error": "private provider response"}))
+    with pytest.raises(DiscoveryError, match=r"^Gemini returned HTTP 429\.$"):
+        WebDiscovery(settings).jobs("Engineer", 4, "India", [])
+
+
+def test_unavailable_public_sources_report_failure(settings, monkeypatch):
+    monkeypatch.setattr(discovery.httpx, "get", lambda url, **options: httpx.Response(
+        503, request=httpx.Request("GET", url),
+    ))
+    with pytest.raises(DiscoveryError, match="None of the configured public sources"):
+        job_sources(settings, "Engineer", "India")
+
