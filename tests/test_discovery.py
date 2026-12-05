@@ -32,11 +32,15 @@ def gemini_response(*items):
 
 def test_news_uses_public_feed_timestamp_and_link(settings, monkeypatch):
     feed = """<rss version="2.0"><channel>
-    <item><title>Fresh</title><link>https://example.test/fresh</link>
+    <item><title>Fresh AI framework</title><link>https://example.test/fresh</link>
     <pubDate>Wed, 02 Dec 2026 20:00:00 GMT</pubDate></item>
-    <item><title>Old</title><link>https://example.test/old</link>
+    <item><title>Old AI framework</title><link>https://example.test/old</link>
     <pubDate>Tue, 01 Dec 2026 00:00:00 GMT</pubDate></item>
-    <item><title>Undated</title><link>https://example.test/undated</link></item>
+    <item><title>Future AI framework</title><link>https://example.test/future</link>
+    <pubDate>Thu, 03 Dec 2026 03:00:00 GMT</pubDate></item>
+    <item><title>Retail gaming console</title><link>https://example.test/gaming</link>
+    <pubDate>Wed, 02 Dec 2026 20:00:00 GMT</pubDate></item>
+    <item><title>Undated AI release</title><link>https://example.test/undated</link></item>
     </channel></rss>"""
     ranked = {"title": "New tool", "category": "release", "summary": "A release.",
               "relevance_score": 0.8}

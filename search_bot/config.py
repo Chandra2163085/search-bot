@@ -39,6 +39,11 @@ class Settings(BaseSettings):
     ashby_job_boards: dict[str, HttpUrl] = {}
     search_provider: Literal["none", "brave"] = "none"
     search_api_key: SecretStr = SecretStr("")
+    ai_news_keywords: list[str] = [
+        "ai", "artificial intelligence", "machine learning", "deep learning",
+        "language model", "llm", "llms", "generative ai", "neural network",
+        "openai", "chatgpt", "claude", "gemini", "deepmind", "diffusion model",
+    ]
     smtp_host: str = ""
     smtp_port: PositiveInt
     smtp_username: str = ""

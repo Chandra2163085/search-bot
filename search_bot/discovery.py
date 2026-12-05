@@ -110,9 +110,10 @@ class WebDiscovery:
     def news(self, start, end):
         hits = news_sources(self.settings, start, end)
         ranked = self.rank(
-            "Rank up to 12 notable newly announced technologies, model and framework releases, "
-            "tools, and research breakthroughs. Omit old announcements. Consolidate coverage "
-            "of the same event and prefer primary sources.",
+            "Rank up to 12 recent AI innovations only: new models, research papers, frameworks, "
+            "tools, major product launches, and policy or industry developments directly about AI. "
+            "Exclude general technology, gadget, gaming, and consumer-electronics coverage, even "
+            "with incidental AI mentions. Consolidate the same event and prefer primary sources.",
             hits, NewsResults,
         )
         return [

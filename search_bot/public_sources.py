@@ -249,7 +249,14 @@ def news_sources(settings, start, end):
     feeds = read_sources(((url, ()) for url in settings.tech_news_feed_urls),
                          settings.public_source_timeout, parse_news_feed)
     web = search_sources(settings, "AI model releases artificial intelligence research tools policy", (start, end))
-    recent = [item for item in merge_sources(feeds, web) if start <= item.published_at <= end]
+    keywords = [re.escape(term.strip()) for term in settings.ai_news_keywords if term.strip()]
+    if not keywords:
+        raise DiscoveryError("Configure at least one AI news keyword.")
+    ai_topic = re.compile(r"(?<!\w)(?:" + "|".join(keywords) + r")(?!\w)", re.IGNORECASE)
+    recent = [
+        item for item in merge_sources(feeds, web)
+        if start <= item.published_at <= end and ai_topic.search(f"{item.title} {item.content}")
+    ]
     return sorted(recent, key=lambda item: item.published_at, reverse=True)[:40]
 
 
