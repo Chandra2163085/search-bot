@@ -54,3 +54,40 @@ jobs:
           uv run --no-sync playwright install --with-deps chromium
       - name: Run tests
         run: uv run --no-sync pytest
+
+  postgres:
+    name: PostgreSQL migrations
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: search_bot
+          POSTGRES_PASSWORD: ci-password
+          POSTGRES_DB: search_bot
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U search_bot -d search_bot"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install locked dependencies
+        run: |
+          python -m pip install uv
+          uv sync --locked --no-dev
+      - name: Apply migrations and query the database
+        env:
+          DATABASE_URL: postgresql+psycopg://search_bot:ci-password@127.0.0.1:5432/search_bot
+        run: |
+          cp .env.example .env
+          uv run --no-sync search-bot migrate
+          uv run --no-sync search-bot digest-status
