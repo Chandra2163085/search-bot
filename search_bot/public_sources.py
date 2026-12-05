@@ -2,9 +2,9 @@ import logging
 import re
 from datetime import datetime
 from email.utils import parsedate_to_datetime
+from functools import lru_cache
 from html import unescape
 from urllib.parse import urljoin
-from functools import lru_cache
 from xml.etree import ElementTree
 
 import httpx
@@ -226,8 +226,10 @@ def search_sources(settings, query, window=None):
             else:
                 profile = row.get("profile")
                 company = profile.get("name") if isinstance(profile, dict) else None
+                location = re.search(r"\b(?:location\s*[:?-]\s*|based in\s+)([^.;|]{1,100})",
+                                     content, re.IGNORECASE)
                 item = JobSourceItem(url=url, title=title, content=content, company=company or url.host,
-                                     location="")
+                                     location=location[1].strip() if location else "")
         except ValidationError:
             continue
         hits.append(item)
@@ -271,12 +273,61 @@ def job_sources(settings, role, location):
     web = search_sources(settings, f"{role} jobs {location} individual opening careers apply")
     hits = merge_sources(greenhouse, lever, ashby, web)
     role_terms = set(re.findall(r"[\w+#]+", role.casefold()))
-    location_terms = set(re.findall(r"\w+", location.casefold())) - {"or", "and", "in"}
+    candidates = [
+        (len(role_terms.intersection(re.findall(r"[\w+#]+", hit.title.casefold()))), hit)
+        for hit in hits if job_location_matches(hit, location)
+    ]
+    return [hit for score, hit in sorted(candidates, key=lambda row: row[0], reverse=True) if score][:40]
 
-    def score(item):
-        title_matches = role_terms.intersection(re.findall(r"[\w+#]+", item.title.casefold()))
-        location_matches = location_terms.intersection(re.findall(r"\w+", item.location.casefold()))
-        return len(title_matches), len(location_matches)
 
-    return sorted((hit for hit in hits if score(hit)[0]), key=score, reverse=True)[:40]
+INDIA_LOCATIONS = ("india", "bengaluru", "bangalore", "hyderabad", "pune", "mumbai",
+                   "chennai", "delhi", "gurugram", "gurgaon", "noida", "kolkata", "ahmedabad")
+LOCATION_ALIASES = {
+    "bengaluru": ("bengaluru", "bangalore"),
+    "bangalore": ("bengaluru", "bangalore"),
+    "india": INDIA_LOCATIONS,
+}
+REMOTE = re.compile(r"\b(?:remote|work from home)\b", re.IGNORECASE)
+GLOBAL_REMOTE = re.compile(r"\b(?:worldwide|globally|work from anywhere)\b", re.IGNORECASE)
+MODE = re.compile(r"\b(?:remote|work from home|hybrid|on[ -]?site|in[ -]office)\b", re.IGNORECASE)
 
+
+def location_phrase_matches(place, evidence):
+    return any(re.search(r"(?<!\w)" + re.escape(alias) + r"(?!\w)", evidence, re.IGNORECASE)
+               for alias in LOCATION_ALIASES.get(place, (place,)))
+
+
+def job_location_matches(item, preference):
+    evidence = item.location
+    designation = f"{item.work_mode} {item.location} {item.title}"
+    remote = bool(REMOTE.search(designation))
+    hybrid = bool(re.search(r"\bhybrid\b", designation, re.IGNORECASE))
+
+    for option in re.split(r"\bor\b|[;/]", preference.casefold()):
+        option = option.strip()
+        wants_remote = bool(REMOTE.search(option))
+        wants_hybrid = bool(re.search(r"\bhybrid\b", option))
+        wants_onsite = bool(re.search(r"\b(?:on[ -]?site|in[ -]office)\b", option))
+        place = MODE.sub("", option).strip(" ,()-")
+        place = re.sub(r"^(?:in|within|from|for)\s+", "", place).strip(" ,()-")
+        if not option:
+            continue
+        if wants_remote:
+            if hybrid or (item.work_mode and not remote):
+                continue
+            eligibility = re.search(
+                r"\bremote\s*(?:[:?-]|\(|in\b|within\b|from\b|for\b)\s*([^.;|)]{1,100})",
+                f"{item.title}. {item.content}", re.IGNORECASE,
+            )
+            if eligibility:
+                if not place or location_phrase_matches(place, eligibility[1]) or GLOBAL_REMOTE.search(eligibility[1]):
+                    return True
+                continue
+            if remote and (not place or location_phrase_matches(place, evidence) or GLOBAL_REMOTE.search(evidence)):
+                return True
+        elif (not wants_hybrid or hybrid) and (not wants_onsite or not (remote or hybrid)):
+            if place and location_phrase_matches(place, evidence):
+                return True
+            if not place and (wants_hybrid or (wants_onsite and item.work_mode.casefold() in {"on-site", "onsite"})):
+                return True
+    return False

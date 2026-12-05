@@ -6,7 +6,7 @@ from typing import Literal
 from zoneinfo import ZoneInfo
 
 from cryptography.fernet import Fernet
-from pydantic import HttpUrl, PositiveFloat, PositiveInt, SecretStr, field_validator, model_validator
+from pydantic import Field, HttpUrl, PositiveFloat, PositiveInt, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -38,6 +38,7 @@ class Settings(BaseSettings):
     lever_job_boards: dict[str, HttpUrl] = {}
     ashby_job_boards: dict[str, HttpUrl] = {}
     search_provider: Literal["none", "brave"] = "none"
+    min_job_match_score: float = Field(default=0.5, ge=0, le=1)
     search_api_key: SecretStr = SecretStr("")
     ai_news_keywords: list[str] = [
         "ai", "artificial intelligence", "machine learning", "deep learning",

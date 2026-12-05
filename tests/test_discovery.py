@@ -19,10 +19,12 @@ def settings():
     return Settings(
         _env_file=env,
         gemini_api_key="test-gemini",
-        lever_job_boards={},
-        ashby_job_boards={},
         tech_news_feed_urls=["https://example.test/feed"],
-    ).model_copy(update={"greenhouse_job_boards": {"Employer": HttpUrl("https://example.test/jobs")}})
+    ).model_copy(update={
+        "greenhouse_job_boards": {"Employer": HttpUrl("https://example.test/jobs")},
+        "lever_job_boards": {},
+        "ashby_job_boards": {},
+    })
 
 
 def gemini_response(*items):
@@ -70,13 +72,19 @@ def test_news_uses_public_feed_timestamp_and_link(settings, monkeypatch):
     assert results[0].published_at == datetime(2026, 12, 2, 20, tzinfo=UTC)
 
 
-def test_ranked_jobs_keep_employer_metadata_and_do_not_send_preferences_to_boards(settings, monkeypatch):
+@pytest.mark.parametrize("score", [0.49, 0.5])
+def test_ranked_jobs_keep_employer_metadata_and_do_not_send_preferences_to_boards(settings, monkeypatch, score):
     result = {"title": "Backend Engineer", "absolute_url": "https://example.test/job",
-              "location": {"name": "India"}, "content": "Requires &lt;b&gt;Python&lt;/b&gt;."}
+              "location": {"name": "Remote, India"}, "content": "Requires &lt;b&gt;Python&lt;/b&gt;."}
 
     def get(url, **kwargs):
         assert kwargs["params"] == {"content": "true"}
-        return httpx.Response(200, json={"jobs": [result, {**result, "internal_job_id": None}]},
+        wrong_city = {**result, "absolute_url": "https://example.test/new-york",
+                      "location": {"name": "New York"}}
+        wrong_remote = {**result, "absolute_url": "https://example.test/us",
+                        "location": {"name": "Remote, United States"}}
+        return httpx.Response(200, json={"jobs": [result, wrong_city, wrong_remote,
+                                                  {**result, "internal_job_id": None}]},
                               request=httpx.Request("GET", url))
 
     def post(url, headers, **kwargs):
@@ -87,22 +95,23 @@ def test_ranked_jobs_keep_employer_metadata_and_do_not_send_preferences_to_board
         assert "Python" in evidence["task"]
         return httpx.Response(200, json=gemini_response({
             "source_id": 1, "title": "Invented title", "company": "Invented employer",
-            "work_mode": "remote", "match_score": 0.8, "match_summary": "Python is required.",
+            "work_mode": "remote", "match_score": score, "match_summary": "Python is required.",
             "notes": "Remote within India.",
         }))
 
     monkeypatch.setattr(discovery.httpx, "get", get)
     monkeypatch.setattr(discovery.httpx, "post", post)
-    postings = WebDiscovery(settings).jobs("Engineer", 4, "remote India", ["Python"])
-    assert [(job.title, job.company, job.location, str(job.apply_url)) for job in postings] == [
-        ("Backend Engineer", "Employer", "India", "https://example.test/job")
-    ]
+    postings = WebDiscovery(settings).jobs("Engineer", 4, "Bengaluru or remote in India", ["Python"])
+    expected = [("Backend Engineer", "Employer", "Remote, India", "https://example.test/job")]
+    assert [(job.title, job.company, job.location, str(job.apply_url)) for job in postings] == (
+        expected if score >= 0.5 else []
+    )
 
 
 def test_private_provider_error_body_is_not_exposed(settings, monkeypatch):
     url = "https://example.test/job"
     monkeypatch.setattr(discovery.httpx, "get", lambda *args, **kwargs: httpx.Response(
-        200, json={"jobs": [{"absolute_url": url, "title": "Engineer"}]},
+        200, json={"jobs": [{"absolute_url": url, "title": "Engineer", "location": {"name": "India"}}]},
         request=httpx.Request("GET", "https://example.test/jobs"),
     ))
     monkeypatch.setattr(discovery.httpx, "post", lambda *args, **kwargs:
