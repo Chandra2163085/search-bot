@@ -1,4 +1,4 @@
-﻿# Search Bot
+# Search Bot
 
 Search Bot is a single-operator Python application. It emails a daily technology digest and ranked job leads, and prepares supported application forms for human review. It uses SQLite for local operation and supports PostgreSQL with LangGraph's PostgreSQL checkpointer.
 
@@ -37,7 +37,7 @@ In GitHub, require a pull request and the **Promotion path** and **Test suite** 
 
 ## Daily digest on GitHub Actions
 
-The **Daily digest** workflow searches and sends at 9:00 AM India time. In the repository, open **Actions → Daily digest → Run workflow** to run it on demand. An email already accepted by SMTP for the same India calendar day is skipped. GitHub may delay scheduled runs.
+The **Daily digest** workflow searches for AI innovations at 08:00 and sends the digest at 09:00 Asia/Kolkata. In **Actions ? Daily digest ? Run workflow**, choose **search** or **deliver** to run either job on demand. GitHub may delay scheduled runs. If the search is still running at delivery, the bot sends the availability message. A late search stores its results without sending a second email.
 
 Set Production as the GitHub default branch. The daily digest runs only from Production. Add these repository secrets under **Settings → Secrets and variables → Actions**:
 
@@ -45,7 +45,7 @@ Set Production as the GitHub default branch. The daily digest runs only from Pro
 - `DIGEST_RECIPIENT` is the email address that receives the digest.
 - `DIGEST_CONFIG` is multiline dotenv configuration. Start with `.env.example`, fill in the SMTP settings and discovery configuration, and adjust the feeds if needed. The workflow sets the database URL, data directory, and timezone separately. The digest does not need the local résumé files, checkpoints, or encryption key.
 
-Run the workflow manually to verify SMTP delivery before disabling any local digest tasks. The GitHub run log records whether SMTP accepted the message. The Streamlit dashboard requires a web host if you want to access it by URL.
+Run **search** and then **deliver** manually to verify SMTP delivery before disabling any local digest tasks. The GitHub run log records whether SMTP accepted the message. The Streamlit dashboard requires a web host if you want to access it by URL.
 
 ## Job search in Streamlit
 

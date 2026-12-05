@@ -1,0 +1,100 @@
+name: Digest operation
+
+on:
+  workflow_call:
+    inputs:
+      operation:
+        required: true
+        type: string
+    secrets:
+      DIGEST_CONFIG:
+        required: true
+      DIGEST_RECIPIENT:
+        required: true
+      DIGEST_DATABASE_URL:
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-digest-${{ inputs.operation }}
+  cancel-in-progress: false
+
+jobs:
+  digest:
+    if: ${{ github.ref == 'refs/heads/Production' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install locked dependencies
+        run: |
+          python -m pip install uv
+          uv sync --locked --no-dev
+      - name: Run digest operation
+        env:
+          DIGEST_OPERATION: ${{ inputs.operation }}
+          DIGEST_CONFIG: ${{ secrets.DIGEST_CONFIG }}
+          DIGEST_RECIPIENT: ${{ secrets.DIGEST_RECIPIENT }}
+          DATABASE_URL: ${{ secrets.DIGEST_DATABASE_URL }}
+          DIGEST_TIMEZONE: Asia/Kolkata
+          DATA_DIR: ${{ runner.temp }}/search-bot
+        run: |
+          set -euo pipefail
+          umask 077
+          trap 'rm -f .env' EXIT
+          printf '%s\n' "$DIGEST_CONFIG" > .env
+          unset DIGEST_CONFIG
+          uv run --no-sync python - <<'PY'
+          import os
+          import re
+
+          from sqlalchemy import select
+          from sqlalchemy.engine import make_url
+
+          from search_bot.config import Settings, configure_logging, utcnow
+          from search_bot.db import Database
+          from search_bot.digests import deliver_digest, digest_status, search_digest
+          from search_bot.discovery import WebDiscovery
+          from search_bot.messaging import EmailClient
+          from search_bot.models import User
+
+          configure_logging()
+          email = os.environ["DIGEST_RECIPIENT"].strip().casefold()
+          if len(email) > 320 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
+              raise SystemExit("Set DIGEST_RECIPIENT to a valid email address.")
+          try:
+              driver = make_url(os.environ["DATABASE_URL"]).drivername
+          except Exception:
+              raise SystemExit("Set DIGEST_DATABASE_URL to a PostgreSQL DSN.") from None
+          if driver != "postgresql+psycopg":
+              raise SystemExit("DIGEST_DATABASE_URL must use postgresql+psycopg.")
+
+          settings = Settings()
+          db = Database(settings)
+          db.migrate()
+          with db.lock(f"user-email:{email}"), db.session.begin() as session:
+              users = session.scalars(select(User)).all()
+              if users and any(user.email != email for user in users):
+                  raise SystemExit("Use a dedicated digest database for the configured recipient.")
+              if not users:
+                  session.add(User(full_name="Digest recipient", email=email, timezone=settings.zone.key))
+
+          day = utcnow().astimezone(settings.zone).date()
+          operation = os.environ["DIGEST_OPERATION"]
+          if operation == "search":
+              search_digest(db, WebDiscovery(settings), day)
+              raise SystemExit(0)
+          if operation != "deliver":
+              raise SystemExit("Unsupported digest operation.")
+          deliver_digest(db, EmailClient(settings), day)
+          if not any(row["status"] == "sent" for row in digest_status(db, day)):
+              raise SystemExit("SMTP delivery was not confirmed. Review the workflow log.")
+          print(f"Digest delivery confirmed for {day}.")
+          PY
