@@ -2,6 +2,7 @@ import logging
 import time as system_time
 from datetime import UTC, datetime, time
 from pathlib import Path
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 from cryptography.fernet import Fernet
@@ -34,6 +35,10 @@ class Settings(BaseSettings):
     public_source_timeout: PositiveFloat
     tech_news_feed_urls: list[HttpUrl]
     greenhouse_job_boards: dict[str, HttpUrl]
+    lever_job_boards: dict[str, HttpUrl] = {}
+    ashby_job_boards: dict[str, HttpUrl] = {}
+    search_provider: Literal["none", "brave"] = "none"
+    search_api_key: SecretStr = SecretStr("")
     smtp_host: str = ""
     smtp_port: PositiveInt
     smtp_username: str = ""
@@ -58,7 +63,10 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def validate_settings(self):
         self.zone
-        public_urls = [*self.tech_news_feed_urls, *self.greenhouse_job_boards.values()]
+        public_urls = [
+            *self.tech_news_feed_urls, *self.greenhouse_job_boards.values(),
+            *self.lever_job_boards.values(), *self.ashby_job_boards.values(),
+        ]
         if any(url.scheme != "https" or url.username or url.password for url in public_urls):
             raise ValueError("Public sources must use HTTPS without credentials.")
         times = (self.digest_search_at, self.digest_delivery_at)

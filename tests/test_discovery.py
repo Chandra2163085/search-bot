@@ -6,7 +6,7 @@ import httpx
 import pytest
 from pydantic import HttpUrl
 
-from search_bot import discovery
+from search_bot import discovery, public_sources
 from search_bot.config import Settings
 from search_bot.contracts import DiscoveryError
 from search_bot.discovery import WebDiscovery
@@ -19,6 +19,8 @@ def settings():
     return Settings(
         _env_file=env,
         gemini_api_key="test-gemini",
+        lever_job_boards={},
+        ashby_job_boards={},
         tech_news_feed_urls=["https://example.test/feed"],
     ).model_copy(update={"greenhouse_job_boards": {"Employer": HttpUrl("https://example.test/jobs")}})
 
@@ -112,3 +114,36 @@ def test_unavailable_public_sources_report_failure(settings, monkeypatch):
     with pytest.raises(DiscoveryError, match="None of the configured public sources"):
         job_sources(settings, "Engineer", "India")
 
+
+
+@pytest.mark.parametrize("provider_fails", [False, True])
+def test_search_provider_merges_with_feeds_and_falls_back(settings, monkeypatch, provider_fails):
+    settings = Settings(
+        _env_file=None, **settings.model_dump(exclude={"search_provider", "search_api_key"}),
+        search_provider="brave", search_api_key="fake-search-key",
+    )
+    feed = """<rss><channel><item><title>New AI model</title>
+    <link>https://example.test/release</link>
+    <pubDate>Wed, 02 Dec 2026 20:00:00 GMT</pubDate></item></channel></rss>"""
+
+    def get(url, **options):
+        request = httpx.Request("GET", url)
+        if url.endswith("/feed"):
+            return httpx.Response(200, text=feed, request=request)
+        assert options["headers"] == {"X-Subscription-Token": "fake-search-key"}
+        rows = [
+            {"url": "https://example.test/release?utm_source=search", "title": "AI model duplicate",
+             "page_age": "2026-12-02T20:00:00Z"},
+            {"url": "https://example.test/research", "title": "AI research paper",
+             "page_age": "2026-12-02T21:00:00Z"},
+            {"url": "https://example.test/undated", "title": "AI tools", "page_age": "2026-12-02"},
+        ]
+        return httpx.Response(503 if provider_fails else 200, json={"results": rows}, request=request)
+
+    monkeypatch.setattr(public_sources.httpx, "get", get)
+    hits = public_sources.news_sources(
+        settings, datetime(2026, 12, 2, 2, 30, tzinfo=UTC), datetime(2026, 12, 3, 2, 30, tzinfo=UTC)
+    )
+    assert [hit.title for hit in hits] == (
+        ["New AI model"] if provider_fails else ["AI research paper", "New AI model"]
+    )
