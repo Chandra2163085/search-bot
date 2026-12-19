@@ -69,7 +69,8 @@ jobs:
           email = os.environ["DIGEST_RECIPIENT"].strip().casefold()
           if len(email) > 320 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
               raise SystemExit("Set DIGEST_RECIPIENT to a valid email address.")
-          settings = Settings()
+          from search_bot.daily import expanded
+          settings = expanded(Settings())
           db = Database(settings)
           db.migrate()
           with db.lock(f"user-email:{email}"), db.session.begin() as session:
@@ -86,4 +87,30 @@ jobs:
           if not any(row["status"] == "sent" for row in digest_status(db, day)):
               raise SystemExit("SMTP delivery was not confirmed. Review the workflow log.")
           print(f"Digest delivery confirmed for {day}.")
+          PY
+      - name: Send entry-level jobs email
+        if: ${{ !cancelled() }}
+        env:
+          DIGEST_CONFIG: ${{ secrets.DIGEST_CONFIG }}
+          DIGEST_RECIPIENT: ${{ secrets.DIGEST_RECIPIENT }}
+          DATABASE_URL: postgresql+psycopg://postgres:local@localhost:5432/digest
+          DIGEST_TIMEZONE: Asia/Kolkata
+          DATA_DIR: ${{ runner.temp }}/search-bot
+        run: |
+          set -euo pipefail
+          umask 077
+          trap 'rm -f .env' EXIT
+          printf '%s\n' "$DIGEST_CONFIG" > .env
+          unset DIGEST_CONFIG
+          uv run --no-sync python - <<'PY'
+          import os
+
+
+          from search_bot.config import Settings, utcnow
+          from search_bot.daily import jobs_email
+          from search_bot.messaging import EmailClient
+
+          settings = Settings()
+          jobs_email(settings, EmailClient(settings), os.environ["DIGEST_RECIPIENT"].strip(),
+                     utcnow().astimezone(settings.zone).date())
           PY

@@ -91,7 +91,7 @@ def parse_job_board(response, company):
             yield JobSourceItem(
                 url=job.get("absolute_url"), title=job.get("title"), company=company,
                 location=location.get("name", "") if isinstance(location, dict) else "",
-                content=plain_text(str(job.get("content") or ""))[:2500],
+                content=plain_text(str(job.get("content") or "")),
             )
         except ValidationError:
             continue
@@ -117,7 +117,9 @@ def parse_lever(response, company):
             yield JobSourceItem(
                 url=job.get("hostedUrl"), title=job.get("text"), company=company,
                 location=location, work_mode=job.get("workplaceType") or "",
-                content=plain_text(str(job.get("descriptionPlain") or ""))[:2500],
+                content=plain_text(" ".join([str(job.get("descriptionPlain") or ""),
+                    *[str(section.get("content") or "") for section in (job.get("lists") or [])
+                      if isinstance(section, dict)]])),
             )
         except ValidationError:
             continue

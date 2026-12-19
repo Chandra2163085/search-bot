@@ -87,3 +87,7 @@ uv run pytest
 
 Tests use temporary databases, fake messaging and search clients, and a localhost Playwright fixture. The browser test requires the Chromium installation from setup.
 
+
+The scheduled run sends two emails. AI news combines configured feeds, Google News, Bing RSS and publisher feeds. Include GEMINI_API_KEY, GEMINI_MODEL and GEMINI_API_BASE_URL in DIGEST_CONFIG. Brave Search is optional.
+
+The separate jobs email checks employer boards and Himalayas for India and India-eligible remote data roles, including internships. It uses listing text and entry-level labels. Check the linked requirements before applying. Open positions can recur on later days. A manual run sends both emails.

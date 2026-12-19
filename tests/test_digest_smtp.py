@@ -130,7 +130,9 @@ def test_github_digest_schedule():
     assert "vars.DIGEST_ENABLED" in job["if"]
     assert job["runs-on"] == "ubuntu-latest"
     assert "postgres" in job["services"]
-    step = job["steps"][-1]
+    step = job["steps"][-2]
+    assert "jobs_email(" in job["steps"][-1]["run"]
+    assert "!cancelled()" in job["steps"][-1]["if"]
     assert "@localhost:5432/digest" in step["env"]["DATABASE_URL"]
     assert step["run"].index("search_digest(db,") < step["run"].index("deliver_digest(db,")
     assert workflow["concurrency"]["cancel-in-progress"] is False
