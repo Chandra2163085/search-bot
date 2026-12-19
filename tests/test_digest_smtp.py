@@ -122,18 +122,15 @@ def test_scheduler_search_and_delivery_send_exactly_once(db, monkeypatch, late_s
 def test_github_digest_schedule():
     workflow_dir = Path(__file__).resolve().parents[1] / ".github" / "workflows"
     workflow = yaml.safe_load((workflow_dir / "daily-digest.yml").read_text(encoding="utf-8"))
-    shared = yaml.safe_load((workflow_dir / "digest-operation.yml").read_text(encoding="utf-8"))
-    triggers = workflow[True]  # PyYAML interprets the YAML 1.1 key "on" as true.
-    crons = [entry["cron"] for entry in triggers["schedule"]]
-    for operation, clock, cron in zip(("search", "deliver"), ("08:00", "09:00"), crons, strict=True):
-        minute, hour, *days = cron.split()
-        assert days == ["*", "*", "*"]
-        utc = datetime(2026, 12, 3, int(hour), int(minute), tzinfo=ZoneInfo("UTC"))
-        assert utc.astimezone(ZoneInfo("Asia/Kolkata")).strftime("%H:%M") == clock
-        job = workflow["jobs"][operation]
-        assert cron in job["if"]
-        assert "refs/heads/Production" in job["if"]
-        assert job["with"]["operation"] == operation
-    assert triggers["workflow_dispatch"]["inputs"]["operation"]["options"] == ["search", "deliver"]
-    assert shared["concurrency"]["cancel-in-progress"] is False
-    assert "inputs.operation" in shared["concurrency"]["group"]
+    triggers = workflow[True]  # YAML 1.1 parses on as true
+    assert triggers["schedule"] == [{"cron": "30 3 * * *"}]
+    assert "workflow_dispatch" in triggers
+    job = workflow["jobs"]["digest"]
+    assert "github.event.repository.default_branch" in job["if"]
+    assert "vars.DIGEST_ENABLED" in job["if"]
+    assert job["runs-on"] == "ubuntu-latest"
+    assert "postgres" in job["services"]
+    step = job["steps"][-1]
+    assert "@localhost:5432/digest" in step["env"]["DATABASE_URL"]
+    assert step["run"].index("search_digest(db,") < step["run"].index("deliver_digest(db,")
+    assert workflow["concurrency"]["cancel-in-progress"] is False

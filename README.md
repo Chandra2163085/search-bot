@@ -37,15 +37,14 @@ In GitHub, require a pull request and the **Promotion path** and **Test suite** 
 
 ## Daily digest on GitHub Actions
 
-The **Daily digest** workflow searches for AI innovations at 08:00 and sends the digest at 09:00 Asia/Kolkata. In **Actions ? Daily digest ? Run workflow**, choose **search** or **deliver** to run either job on demand. GitHub may delay scheduled runs. If the search is still running at delivery, the bot sends the availability message. A late search stores its results without sending a second email.
+The default branch runs **Daily digest** at 09:00 Asia/Kolkata every day. GitHub may delay the start. Search and email share a temporary PostgreSQL service on the runner. No server or hosted database is required. History expires with the run, so reruns can send duplicate mail.
 
-Set Production as the GitHub default branch. The daily digest runs only from Production. Add these repository secrets under **Settings → Secrets and variables → Actions**:
+Under **Settings → Secrets and variables → Actions**, add two repository secrets.
 
-- `DIGEST_DATABASE_URL` is the connection URL for a dedicated hosted PostgreSQL database, using `postgresql+psycopg://` and the provider's TLS settings. This database preserves delivery history and prevents duplicate sends across runs.
-- `DIGEST_RECIPIENT` is the email address that receives the digest.
-- `DIGEST_CONFIG` is multiline dotenv configuration. Start with `.env.example`, fill in the SMTP settings and discovery configuration, and adjust the feeds if needed. The workflow sets the database URL, data directory, and timezone separately. The digest does not need the local résumé files, checkpoints, or encryption key.
+- `DIGEST_RECIPIENT` holds your destination email address.
+- `DIGEST_CONFIG` holds multiline dotenv entries for SMTP_HOST, SMTP_PORT, SMTP_USERNAME, SMTP_PASSWORD, SMTP_FROM, SMTP_STARTTLS and your discovery settings from .env.example. Omit local paths and database settings.
 
-Run **search** and then **deliver** manually to verify SMTP delivery before disabling any local digest tasks. The GitHub run log records whether SMTP accepted the message. The Streamlit dashboard requires a web host if you want to access it by URL.
+Enable Actions and use **Actions → Daily digest → Run workflow** on the default branch for a live email test. After SMTP acceptance, set the Actions repository variable `DIGEST_ENABLED` to `true` for daily runs and disable any local scheduler to avoid duplicate mail.
 
 ## Job search in Streamlit
 

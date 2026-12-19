@@ -2,35 +2,88 @@ name: Daily digest
 
 on:
   schedule:
-    - cron: '30 2 * * *'
-    - cron: '30 3 * * *'
+    - cron: '30 3 * * *' # 09:00 India time
   workflow_dispatch:
-    inputs:
-      operation:
-        type: choice
-        description: Search for AI news or deliver the digest
-        required: true
-        options: [search, deliver]
 
 permissions:
   contents: read
 
+concurrency:
+  group: daily-digest
+  cancel-in-progress: false
+
 jobs:
-  search:
-    if: ${{ github.ref == 'refs/heads/Production' && (github.event.schedule == '30 2 * * *' || inputs.operation == 'search') }}
-    uses: ./.github/workflows/digest-operation.yml
-    with:
-      operation: search
-    secrets:
-      DIGEST_CONFIG: ${{ secrets.DIGEST_CONFIG }}
-      DIGEST_RECIPIENT: ${{ secrets.DIGEST_RECIPIENT }}
-      DIGEST_DATABASE_URL: ${{ secrets.DIGEST_DATABASE_URL }}
-  deliver:
-    if: ${{ github.ref == 'refs/heads/Production' && (github.event.schedule == '30 3 * * *' || inputs.operation == 'deliver') }}
-    uses: ./.github/workflows/digest-operation.yml
-    with:
-      operation: deliver
-    secrets:
-      DIGEST_CONFIG: ${{ secrets.DIGEST_CONFIG }}
-      DIGEST_RECIPIENT: ${{ secrets.DIGEST_RECIPIENT }}
-      DIGEST_DATABASE_URL: ${{ secrets.DIGEST_DATABASE_URL }}
+  digest:
+    if: github.ref_name == github.event.repository.default_branch && github.ref_type == 'branch' && (github.event_name == 'workflow_dispatch' || vars.DIGEST_ENABLED == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: local
+          POSTGRES_DB: digest
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install locked dependencies
+        run: |
+          python -m pip install uv
+          uv sync --locked --no-dev
+      - name: Run digest operation
+        env:
+          DIGEST_CONFIG: ${{ secrets.DIGEST_CONFIG }}
+          DIGEST_RECIPIENT: ${{ secrets.DIGEST_RECIPIENT }}
+          DATABASE_URL: postgresql+psycopg://postgres:local@localhost:5432/digest
+          DIGEST_TIMEZONE: Asia/Kolkata
+          DATA_DIR: ${{ runner.temp }}/search-bot
+        run: |
+          set -euo pipefail
+          umask 077
+          trap 'rm -f .env' EXIT
+          printf '%s\n' "$DIGEST_CONFIG" > .env
+          unset DIGEST_CONFIG
+          uv run --no-sync python - <<'PY'
+          import os
+          import re
+
+          from sqlalchemy import select
+
+          from search_bot.config import Settings, configure_logging, utcnow
+          from search_bot.db import Database
+          from search_bot.digests import deliver_digest, digest_status, search_digest
+          from search_bot.discovery import WebDiscovery
+          from search_bot.messaging import EmailClient
+          from search_bot.models import User
+
+          configure_logging()
+          email = os.environ["DIGEST_RECIPIENT"].strip().casefold()
+          if len(email) > 320 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
+              raise SystemExit("Set DIGEST_RECIPIENT to a valid email address.")
+          settings = Settings()
+          db = Database(settings)
+          db.migrate()
+          with db.lock(f"user-email:{email}"), db.session.begin() as session:
+              users = session.scalars(select(User)).all()
+              if users and any(user.email != email for user in users):
+                  raise SystemExit("Use a dedicated digest database for the configured recipient.")
+              if not users:
+                  session.add(User(full_name="Digest recipient", email=email, timezone=settings.zone.key))
+
+          day = utcnow().astimezone(settings.zone).date()
+          if not search_digest(db, WebDiscovery(settings), day):
+              raise SystemExit('Digest search failed.')
+          deliver_digest(db, EmailClient(settings), day)
+          if not any(row["status"] == "sent" for row in digest_status(db, day)):
+              raise SystemExit("SMTP delivery was not confirmed. Review the workflow log.")
+          print(f"Digest delivery confirmed for {day}.")
+          PY
